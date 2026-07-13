@@ -1,13 +1,19 @@
 # Telecom Network Performance — SQL Analytics
 
-Analytical SQL over six months of daily cell-site KPIs, built to answer the
-questions an RF / network-optimisation team actually asks: *where are calls
-dropping, which sites are chronically underperforming, how is traffic growing,
-and where should we send a crew first?*
+I spent 11 years as a Senior RF Optimization Engineer at 9mobile in Lagos,
+where drop-call rate, CSSR, handover success and cell availability were the
+numbers I lived in every day. This project takes that domain and rebuilds it in
+SQL — six months of daily cell-site KPIs, and the queries an optimisation team
+actually runs against them: *where are calls dropping, which sites are
+chronically underperforming, how is traffic growing, and where do we send a
+crew first?*
 
-The dataset is synthetic but realistically shaped (chronic problem sites, a
-multi-day outage, weekly traffic seasonality, and genuine telemetry gaps), so
-the queries return findings worth acting on rather than tidy textbook output.
+The dataset is synthetic but deliberately shaped the way real network data
+behaves — chronic problem sites, a multi-day outage, weekly traffic
+seasonality, and genuine telemetry gaps. That matters, because clean textbook
+data never teaches you the thing that actually matters: that averages hide
+incidents, and that a filter almost everything passes isn't a filter at all.
+Both of those lessons are documented in the case study below.
 
 **Stack:** PostgreSQL · star schema · CTEs · window functions
 **Scale:** 53 cell sites · 5 regions · 9,540 daily KPI records · Jan–Jun 2025
@@ -103,6 +109,62 @@ dip, visible once month-over-month deltas are computed per region —
 
 ---
 
+## Case study: finding an outage that averages had hidden
+
+This is the investigation I'm most pleased with, because the first three
+queries were all *wrong* in instructive ways. Queries in
+`sql/queries/my_explorations.sql`.
+
+**The question:** which sites are highly available but carry little traffic?
+
+**Attempt 1 failed — zero rows.** I filtered on
+`HAVING AVG(availability_pct) >= 99.9`. Nothing matched. The reason is worth
+stating plainly: daily availability reaches 99.99, but no site's *59-day
+average* gets near 99.9, because averaging pulls hard toward the middle. An
+aggregate is never as extreme as the values that produced it. Checking the
+actual distribution first (`MIN`/`AVG`/`MAX`) showed the best site averaged
+99.716, so I set the threshold where the data could actually reach it.
+
+**Attempt 2 produced a misleading answer.** The results were dominated by
+rural, low-traffic sites, which suggested they might be reliable *because*
+nobody was using them. I tested that hypothesis by comparing traffic and
+availability per region — and it was **wrong**. Traffic varies 3× across
+regions (18.8 → 58.0 Erlangs) while availability moves just 0.026 points.
+Availability is independent of load.
+
+That mattered, because it meant my availability filter was doing no real work:
+nearly every site passed it. I was presenting "low-traffic sites" dressed up as
+"reliable low-traffic sites." A filter almost everything passes is decoration,
+not analysis.
+
+**Attempt 3 found the real story.** If availability is flat on average, then
+averages are the wrong tool entirely — a site that runs at 99.9% for 175 days
+and collapses for 5 still *averages* fine. Switching from `AVG` to `MIN` plus a
+conditional count surfaced exactly two sites in the whole network:
+
+| Site | Worst day | Days below 99% |
+|------|-----------|----------------|
+| 14 | 16.16% | 5 |
+| 24 | 18.47% | 4 |
+
+**Site 14, drilled down to the day (May 20–24, 2025):** availability oscillated
+between 16% and 63% while **traffic held at normal levels throughout**. The cell
+never stopped attracting load it could no longer serve, and its drop-call rate
+peaked at 8.2% — roughly 3× its own already-elevated baseline.
+
+That flat traffic line is the key detail. A cell that fails cleanly lets
+neighbouring cells absorb its users. A cell that *flaps* keeps accepting calls
+and dropping them, which is the worse outcome for subscribers.
+
+**Recommendation:** Site 14 is the network's priority intervention — it is both a
+chronic SLA breacher (2.5% average DCR, worst in the network) *and* the site
+that suffered the worst outage, which points at a hardware fault rather than a
+configuration issue. Site 24's outage is isolated, with normal performance
+otherwise. During future degradation, locking a flapping cell would let
+neighbouring sites take over cleanly.
+
+---
+
 ## Skills demonstrated
 
 The query files are organised as a difficulty ladder; each builds on the last.
@@ -115,6 +177,7 @@ The query files are organised as a difficulty ladder; each builds on the last.
 | `tier4_cte_subqueries.sql` | scalar subqueries, single & layered CTEs, `OVER ()` for share-of-total |
 | `tier5_window_functions.sql` | moving averages, `RANK`/`ROW_NUMBER` with `PARTITION BY`, `LAG` deltas, top-N-per-group |
 | `tier6_performance.sql` | `EXPLAIN ANALYZE`, composite indexing, `ANALYZE` statistics |
+| `my_explorations.sql` | my own investigation — distribution checks before thresholds, hypothesis testing, `COUNT(*) FILTER`, `MIN` vs `AVG` for incident detection |
 
 ---
 
@@ -123,6 +186,7 @@ The query files are organised as a difficulty ladder; each builds on the last.
 ```
 telecom-sql-analytics/
 ├── README.md
+├── findings.md                    # working notes from my own exploration
 ├── sql/
 │   ├── 01_schema.sql              # DDL: tables, constraints, indexes
 │   ├── 02_seed.sql                # generated INSERTs (PostgreSQL)
@@ -132,7 +196,8 @@ telecom-sql-analytics/
 │       ├── tier3_joins.sql
 │       ├── tier4_cte_subqueries.sql
 │       ├── tier5_window_functions.sql
-│       └── tier6_performance.sql
+│       ├── tier6_performance.sql
+│       └── my_explorations.sql    # the queries behind the case study
 └── data/
     ├── generate_data.py           # reproducible synthetic-data generator
     └── network.db                 # SQLite mirror for quick exploration
