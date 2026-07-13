@@ -142,10 +142,16 @@ averages are the wrong tool entirely — a site that runs at 99.9% for 175 days
 and collapses for 5 still *averages* fine. Switching from `AVG` to `MIN` plus a
 conditional count surfaced exactly two sites in the whole network:
 
-| Site | Worst day | Days below 99% |
-|------|-----------|----------------|
-| 14 | 16.16% | 5 |
-| 24 | 18.47% | 4 |
+| Site | Worst day | Days below 99% | DCR vs its own baseline |
+|------|-----------|----------------|-------------------------|
+| 14 | 16.16% | 5 | 3.2× worse |
+| 24 | 18.47% | 4 | **4.7× worse** |
+
+Measured against each site's *own* normal behaviour, site 24's failure was the
+more dramatic anomaly — its drop-call rate went 4.7× its baseline, versus 3.2×
+for site 14. Site 14 is worse in absolute terms only because it was already
+broken. That distinction matters operationally: **site 14 is chronic, site 24 is
+acute** — two different failure modes needing two different responses.
 
 **Site 14, drilled down to the day (May 20–24, 2025):** availability oscillated
 between 16% and 63% while **traffic held at normal levels throughout**. The cell
@@ -162,6 +168,39 @@ that suffered the worst outage, which points at a hardware fault rather than a
 configuration issue. Site 24's outage is isolated, with normal performance
 otherwise. During future degradation, locking a flapping cell would let
 neighbouring sites take over cleanly.
+
+---
+
+## Follow-up: was the outage predictable?
+
+The obvious next question — and the one an ops manager actually asks — is
+whether site 14 was *deteriorating* before May 20. If it was, monitoring should
+have caught it. A 7-day moving average over the drop-call rate answers this;
+smoothing strips out daily noise so any underlying trend becomes visible.
+
+**It wasn't predictable. There was no precursor signal at all.**
+
+| Phase | 7-day avg DCR |
+|-------|---------------|
+| 139 days before the outage | 2.21 – 2.60 (never leaves this band) |
+| May 19 — day before failure | 2.59 — squarely normal |
+| Outage peak (May 24) | 5.71 (raw DCR 8.22) |
+| May 25 — day after | raw DCR back to 2.16 |
+
+Flat, then a cliff, then a clean recovery. This is a **step failure, not a
+degradation** — the signature of a hardware or transport fault rather than
+gradual RF drift, antenna misalignment, or growing interference.
+
+That inverts the recommendation. No trend-based monitoring would have prevented
+this, because there was no trend to detect. The lever is not prediction, it's
+**response time**: the cell sat at 16% availability for five days and then
+recovered the moment it was addressed. The question worth asking the ops team is
+not *"why didn't we see it coming"* but *"why did it take five days."*
+
+*(Queries E6–E8 in `my_explorations.sql`. Note also that the moving average
+**lags** the recovery — it still reads 5.64 on May 25 when the raw value is
+already normal, because the outage days remain inside its trailing window. Worth
+knowing before building alerting on a smoothed metric.)*
 
 ---
 
